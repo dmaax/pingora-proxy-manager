@@ -274,12 +274,22 @@ impl TlsAccept for DynamicCertManager {
         // 2. 도메인에 맞는 인증서 가져오기
         let pair = self.get_cert_for_domain(&sni).await;
 
-        // 3. X509 인증서와 키 파싱 및 적용
-        match openssl::x509::X509::from_pem(&pair.cert_pem) {
-            Ok(cert) => {
-                if let Err(e) = ssl.set_certificate(&cert) {
+        // 3. X509 인증서와 키 파싱 및 적용 (전체 체인 포함)
+        match openssl::x509::X509::stack_from_pem(&pair.cert_pem) {
+            Ok(certs) if !certs.is_empty() => {
+                // Set leaf certificate
+                if let Err(e) = ssl.set_certificate(&certs[0]) {
                     tracing::error!("❌ Failed to set certificate for {}: {}", sni, e);
                 }
+                // Add intermediate certificates to the chain
+                for intermediate in certs.into_iter().skip(1) {
+                    if let Err(e) = ssl.add_chain_cert(intermediate) {
+                        tracing::error!("❌ Failed to add chain cert for {}: {}", sni, e);
+                    }
+                }
+            }
+            Ok(_) => {
+                tracing::error!("❌ No certificates found in PEM for {}", sni);
             }
             Err(e) => {
                 tracing::error!("❌ Failed to parse certificate for {}: {}", sni, e);
